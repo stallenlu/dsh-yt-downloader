@@ -22,8 +22,13 @@ import path from 'node:path'
 const API_PREFIX = '/api/ytdl'
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
 const VENDOR_DIR = path.join(PLUGIN_DIR, 'vendor')
+const VNOTE_LAUNCHER = path.join(PLUGIN_DIR, 'vnote-launcher.py')
+const VNOTE_PYTHON = path.join(PLUGIN_DIR, 'vnote-venv', process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python')
+const VNOTE_CACHE = path.join(PLUGIN_DIR, '.vnote-cache')
 const CONFIG_DIR = path.join(os.homedir(), '.dsh', 'yt-downloader')
 const CONFIG_PATH = path.join(CONFIG_DIR, 'config.json')
+const HISTORY_PATH = path.join(CONFIG_DIR, 'history.json')
+const MAX_HISTORY = 200
 
 /** 只放行 http(s) 链接：file/ftp/本地路径之类的协议不走这个口子。 */
 function normalizeUrl(value) {
@@ -120,6 +125,39 @@ async function saveConfig(patch) {
   await mkdir(CONFIG_DIR, { recursive: true })
   await writeFile(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8')
   return config
+}
+
+// ---- 下载历史（持久化） -------------------------------------------------
+let historyCache = null
+
+async function loadHistory() {
+  if (historyCache !== null) return historyCache
+  try {
+    const raw = await readFile(HISTORY_PATH, 'utf8')
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
+    historyCache = Array.isArray(parsed) ? parsed : []
+  } catch {
+    historyCache = []
+  }
+  return historyCache
+}
+
+async function writeHistory(list) {
+  historyCache = list
+  await mkdir(CONFIG_DIR, { recursive: true })
+  await writeFile(HISTORY_PATH, JSON.stringify(list, null, 2), 'utf8')
+}
+
+/** 把一条已结束的任务写进历史，用 id 去重；写失败不影响下载本身。 */
+async function appendHistory(job) {
+  try {
+    const list = await loadHistory()
+    const snap = jobSnapshot(job)
+    const next = [snap].concat(list.filter((item) => item && item.id !== snap.id))
+    await writeHistory(next.slice(0, MAX_HISTORY))
+  } catch {
+    /* ignore */
+  }
 }
 
 // ---- 进程小工具 ---------------------------------------------------------
@@ -323,7 +361,7 @@ function portAlive(proxyUrl) {
 let ffmpegDir = null
 
 async function findFfmpeg() {
-  if (ffmpegDir !== null) return ffmpegDir
+  if (ffmpegDir !== null && ffmpegDir !== '') return ffmpegDir
   const candidates = [
     path.join(os.homedir(), '.pyffmpeg', 'bin'),
     path.join(PLUGIN_DIR, 'vendor', 'bin'),
@@ -358,6 +396,9 @@ async function ytdlpBaseArgs() {
   const args = ['-m', 'yt_dlp', '--no-colors', '--no-warnings', '--newline']
   if (proxy.url !== '') args.push('--proxy', proxy.url)
   if (config.cookiesFrom !== '') args.push('--cookies-from-browser', config.cookiesFrom)
+  // 代理/网络抖动常表现为 [SSL: UNEXPECTED_EOF_WHILE_READING]，yt-dlp 提取阶段默认只重试 3 次，
+  // 一次抖动就直接判失败。这里放宽提取重试并加固定退避，明显更抗抖动。
+  args.push('--extractor-retries', '6', '--retry-sleep', '2')
   return args
 }
 
@@ -576,6 +617,9 @@ function jobSnapshot(job) {
     eta: job.eta,
     sizeText: job.sizeText,
     filePath: job.filePath,
+    notePath: job.notePath || '',
+    noteStatus: job.noteStatus || '',
+    noteError: job.noteError || '',
     error: job.error,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
@@ -661,6 +705,51 @@ function handleLine(job, line) {
   }
 }
 
+/** 判断 filePath 是否是一份「已经落地」的成品文件（而不是 .part 或中间轨道）。 */
+async function isCompleteOutput(filePath, sinceIso) {
+  if (typeof filePath !== 'string' || filePath === '') return false
+  const base = path.basename(filePath)
+  if (/\.(part|ytdl|temp|tmp)$/i.test(base)) return false
+  // 中间轨道形如 xxx.f137.mp4，合并前的半成品不算成品
+  if (/\.f\d+\./i.test(base)) return false
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile() || info.size <= 0) return false
+    const since = Date.parse(String(sinceIso ?? ''))
+    if (Number.isFinite(since) && info.mtimeMs + 3000 < since) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * yt-dlp 有时文件已经下完却以非 0 退出（收尾被打断、代理掐断连接等），
+ * 这时报「失败」是误判。先看成品在不在，再决定标成功还是失败。
+ */
+async function finalizeDownload(job, code, detail) {
+  if (job.status === 'canceled') return
+  if (await isCompleteOutput(job.filePath, job.createdAt)) {
+    touch(job, { status: 'done', percent: 100, speed: '', eta: '', error: '' })
+    startNoteJob(job)
+    appendHistory(job)
+    return
+  }
+  if (code === 0) {
+    touch(job, { status: 'done', percent: 100, speed: '', eta: '', error: '' })
+    startNoteJob(job)
+    appendHistory(job)
+    return
+  }
+  const cleaned = cleanError(detail)
+  const message =
+    cleaned === 'yt-dlp 没有返回任何信息'
+      ? 'yt-dlp 提前退出（退出码 ' + code + '），没有输出错误信息；已下载的部分会保留，点「继续下载」可以接着下'
+      : friendlyError(cleaned)
+  touch(job, { status: 'error', error: message })
+  appendHistory(job)
+}
+
 async function spawnDownload(job) {
   const python = await findPython()
   const base = await ytdlpBaseArgs()
@@ -672,6 +761,11 @@ async function spawnDownload(job) {
     '--playlist-items',
     '1',
     '--progress',
+    '--continue',
+    '--retries',
+    '15',
+    '--fragment-retries',
+    '30',
     '-P',
     config.downloadDir,
     '-o',
@@ -704,9 +798,13 @@ async function spawnDownload(job) {
   job.child = child
 
   let buffer = ''
+  let outTail = ''
+  let errTail = ''
   let stderrText = ''
   const onData = (chunk) => {
-    buffer += chunk.toString('utf8')
+    const text = chunk.toString('utf8')
+    outTail = (outTail + text).slice(-4000)
+    buffer += text
     const lines = buffer.split(/\r?\n/)
     buffer = lines.pop() ?? ''
     for (const line of lines) handleLine(job, line)
@@ -714,6 +812,7 @@ async function spawnDownload(job) {
   child.stdout.on('data', onData)
   child.stderr.on('data', (chunk) => {
     const text = chunk.toString('utf8')
+    errTail = (errTail + text).slice(-4000)
     stderrText += text
     const lines = stderrText.split(/\r?\n/)
     stderrText = lines.pop() ?? ''
@@ -731,15 +830,10 @@ async function spawnDownload(job) {
         resolve()
         return
       }
-      if (code === 0) {
-        touch(job, { status: 'done', percent: 100, speed: '', eta: '' })
-      } else {
-        touch(job, {
-          status: 'error',
-          error: friendlyError(stderrText + '\n' + buffer) || `yt-dlp 退出码 ${code}`,
-        })
-      }
-      resolve()
+      const detail = (errTail + '\n' + outTail + '\n' + stderrText + '\n' + buffer).trim()
+      finalizeDownload(job, typeof code === 'number' ? code : -1, detail)
+        .catch(() => {})
+        .then(() => resolve())
     })
   })
 }
@@ -777,10 +871,55 @@ async function createJob(input) {
   }
   if (mode === 'video' && job.formatId === '') throw new Error('还没选画质')
   jobs.set(job.id, job)
+  job.noteStatus = ''
+  job.notePath = ''
+  job.noteError = ''
   spawnDownload(job).catch((error) => {
     touch(job, { status: 'error', error: messageOf(error) })
   })
   return job
+}
+
+/**
+ * 视频下载完成后，自动生成结构化 Markdown 笔记（语音转写 + 关键截图）。
+ * 只在视频任务上跑；失败不影响下载任务本身。
+ */
+function startNoteJob(job) {
+  if (job.mode !== 'video' || job.noteStatus === 'running' || job.noteStatus === 'done') return
+  if (typeof job.filePath !== 'string' || job.filePath === '' || !existsSync(job.filePath)) return
+  job.noteStatus = 'running'
+  job.noteError = ''
+  const noteDir = path.join(path.dirname(job.filePath), path.basename(job.filePath, path.extname(job.filePath)) + '_笔记')
+  const env = {
+    ...process.env,
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONUTF8: '1',
+    HF_HOME: VNOTE_CACHE,
+    HF_ENDPOINT: process.env.VNOTE_HF_ENDPOINT || 'https://hf-mirror.com',
+    HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
+  }
+  const args = [VNOTE_LAUNCHER, job.filePath, '--out', noteDir, '--max-shots', '12']
+  const child = spawn(VNOTE_PYTHON, args, { cwd: PLUGIN_DIR, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  let tail = ''
+  const grab = (chunk) => { tail = (tail + chunk.toString('utf8')).slice(-4000) }
+  child.stdout.on('data', grab)
+  child.stderr.on('data', grab)
+  child.on('error', (error) => {
+    job.noteStatus = 'failed'
+    job.noteError = messageOf(error)
+  })
+  child.on('close', (code) => {
+    const mdPath = path.join(noteDir, '笔记.md')
+    if (code === 0 && existsSync(mdPath)) {
+      job.noteStatus = 'done'
+      job.notePath = mdPath
+      job.noteError = ''
+    } else {
+      job.noteStatus = 'failed'
+      job.noteError = (tail.trim() || ('笔记生成退出码 ' + code)).slice(0, 300)
+    }
+    appendHistory(job)
+  })
 }
 
 // ---- HTTP ---------------------------------------------------------------
@@ -1032,6 +1171,7 @@ export function apply(ctx) {
               if (job === undefined) return sendJson(res, 404, { ok: false, error: '没有这个任务' })
               if (job.status === 'downloading' || job.status === 'queued') {
                 touch(job, { status: 'canceled', speed: '', eta: '' })
+                appendHistory(job)
                 if (job.child !== null) {
                   try {
                     job.child.kill()
@@ -1043,6 +1183,43 @@ export function apply(ctx) {
               return sendJson(res, 200, { ok: true, job: jobSnapshot(job) })
             }
 
+            if (route === '/retry' && method === 'POST') {
+              const body = await readBody(req).catch(() => ({}))
+              const job = jobs.get(String(body?.id ?? ''))
+              if (job === undefined) return sendJson(res, 404, { ok: false, error: '没有这个任务' })
+              if (job.status === 'downloading' || job.status === 'queued') {
+                return sendJson(res, 409, { ok: false, error: '这个任务还在跑' })
+              }
+              touch(job, { status: 'queued', percent: 0, speed: '', eta: '', sizeText: '', error: '', tracks: [] })
+              spawnDownload(job).catch((error) => {
+                touch(job, { status: 'error', error: messageOf(error) })
+              })
+              return sendJson(res, 200, { ok: true, job: jobSnapshot(job) })
+            }
+
+            if (route === '/note' && method === 'POST') {
+              const body = await readBody(req).catch(() => ({}))
+              const job = jobs.get(String(body?.id ?? ''))
+              if (job === undefined) return sendJson(res, 404, { ok: false, error: '没有这个任务(NOTE-V2)' })
+              if (job.noteStatus === 'running') return sendJson(res, 409, { ok: false, error: '笔记正在生成中' })
+              startNoteJob(job)
+              return sendJson(res, 200, { ok: true, job: jobSnapshot(job) })
+            }
+
+            if (route === '/history' && (method === 'GET' || method === 'HEAD')) {
+              return sendJson(res, 200, { ok: true, history: await loadHistory() })
+            }
+            if (route === '/history/clear' && method === 'POST') {
+              await writeHistory([])
+              return sendJson(res, 200, { ok: true })
+            }
+            if (route === '/history/remove' && method === 'POST') {
+              const body = await readBody(req).catch(() => ({}))
+              const id = String(body?.id ?? '')
+              const list = await loadHistory()
+              await writeHistory(list.filter((item) => !item || item.id !== id))
+              return sendJson(res, 200, { ok: true })
+            }
             if (route === '/remove' && method === 'POST') {
               const body = await readBody(req).catch(() => ({}))
               const id = String(body?.id ?? '')
@@ -1162,11 +1339,20 @@ export function apply(ctx) {
             if (action === 'download') {
               const mode = args?.mode === 'audio' ? 'audio' : 'video'
               let chosen = info.qualities.find((q) => q.id === String(args?.format ?? ''))
+              // 默认标准画质：工具路径未显式传 format 时，始终忽略调用方默认值，走下面的 720p 选择逻辑
+              if (mode === 'video' && !String(args?.format ?? '')) chosen = undefined
               if (chosen === undefined && mode === 'video') {
+                // DEFAULT-Q720-MARKER
+                // 默认「标准画质」：不高于 720p 的最高一档（同高度优先 H.264）；只有显式 format 才用高画质
+                const standard = info.qualities
+                  .filter((q) => typeof q.height === 'number' && q.height > 0 && q.height <= 720)
+                  .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))
+                const topHeight = standard.length > 0 ? standard[0].height : null
                 chosen =
-                  info.qualities.find((q) => q.height === 1080 && q.codec === 'H.264') ??
-                  info.qualities.find((q) => q.height === 1080) ??
-                  info.qualities[0]
+                  standard.find((q) => q.height === topHeight && q.codec === 'H.264') ??
+                  standard[0] ??
+                  // 没有不高于 720p 的档位时取最低的一档，而不是最高
+                  [...info.qualities].sort((a, b) => (a.height ?? Infinity) - (b.height ?? Infinity))[0]
               }
               if (mode === 'video' && chosen === undefined) {
                 return { ok: false, message: '这个链接没有可下载的画面轨' }

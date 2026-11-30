@@ -70,11 +70,23 @@ window.__ModuleLoader__.load({
       statusError: '失败',
       statusCanceled: '已取消',
       cancel: '取消',
+      retry: '继续下载',
+      retrying: '正在续传…',
+      makeNote: '生成笔记',
+      noteRunning: '生成笔记中…',
+      openNote: '打开笔记',
+      noteFailed: '笔记失败',
       openFile: '打开文件',
       openFolder: '打开文件夹',
       saveToDevice: '存到本机',
       remove: '移除',
       clearDone: '清空已完成',
+      historyTitle: '下载历史',
+      historyEmpty: '还没有历史记录',
+      historyEmptyHint: '下载完成的视频会留在这里，重启也不会丢。',
+      clearHistory: '清空历史',
+      historyRemove: '删除记录',
+      historyCount: '{n} 条',
       unknownError: '未知错误',
       settingsTitle: '设置',
       proxyLabel: '代理',
@@ -138,11 +150,23 @@ window.__ModuleLoader__.load({
       statusError: 'Failed',
       statusCanceled: 'Canceled',
       cancel: 'Cancel',
+      retry: 'Resume',
+      retrying: 'Resuming…',
+      makeNote: 'Make note',
+      noteRunning: 'Making note…',
+      openNote: 'Open note',
+      noteFailed: 'Note failed',
       openFile: 'Open file',
       openFolder: 'Show in folder',
       saveToDevice: 'Save here',
       remove: 'Remove',
       clearDone: 'Clear finished',
+      historyTitle: 'Download history',
+      historyEmpty: 'No history yet',
+      historyEmptyHint: 'Finished downloads stay here, even after a restart.',
+      clearHistory: 'Clear history',
+      historyRemove: 'Delete record',
+      historyCount: '{n} saved',
       unknownError: 'Unknown error',
       settingsTitle: 'Settings',
       proxyLabel: 'Proxy',
@@ -387,6 +411,45 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function useHistory() {
+      var pair = useState([])
+      var list = pair[0]
+      var setList = pair[1]
+      var tickPair = useState(0)
+      var version = tickPair[0]
+      var setVersion = tickPair[1]
+      useEffect(function () {
+        var alive = true
+        var timer = null
+        function step() {
+          if (!alive) return
+          if (typeof document !== 'undefined' && document.hidden) {
+            timer = setTimeout(step, 5000)
+            return
+          }
+          getJson('/history')
+            .then(function (data) {
+              if (!alive) return
+              setList(Array.isArray(data.history) ? data.history : [])
+              timer = setTimeout(step, 5000)
+            })
+            .catch(function () {
+              if (alive) timer = setTimeout(step, 5000)
+            })
+        }
+        step()
+        return function () {
+          alive = false
+          if (timer !== null) clearTimeout(timer)
+        }
+      }, [version])
+      return {
+        history: list,
+        refresh: function () {
+          setVersion(function (n) { return n + 1 })
+        },
+      }
+    }
     // ---- 图标 -------------------------------------------------------------
 
     function svgProps(size) {
@@ -655,6 +718,8 @@ window.__ModuleLoader__.load({
       var onCancel = props.onCancel
       var onRemove = props.onRemove
       var onOpen = props.onOpen
+      var onRetry = props.onRetry
+      var onNote = props.onNote
 
       var statusText =
         job.status === 'downloading'
@@ -718,6 +783,28 @@ window.__ModuleLoader__.load({
                 t('saveToDevice'),
               )
             : null,
+          job.status === 'done' && job.noteStatus === 'done' && job.notePath
+            ? h(
+                'button',
+                { type: 'button', className: 'yt-mini yt-mini-accent', onClick: function () { onNote(job, 'open') }, title: t('openNote') },
+                t('openNote'),
+              )
+            : job.status === 'done' && job.noteStatus === 'running'
+              ? h('span', { className: 'yt-job-dim' }, t('noteRunning'))
+              : job.status === 'done'
+                ? h(
+                    'button',
+                    { type: 'button', className: 'yt-mini yt-mini-accent', onClick: function () { onNote(job, 'make') }, title: t('makeNote') },
+                    t(job.noteStatus === 'failed' ? 'noteFailed' : 'makeNote'),
+                  )
+                : null,
+          job.status === 'error' || job.status === 'canceled'
+            ? h(
+                'button',
+                { type: 'button', className: 'yt-mini yt-mini-accent', onClick: function () { onRetry(job.id) }, title: t('retry') },
+                t('retry'),
+              )
+            : null,
           isActive
             ? h('button', { type: 'button', className: 'yt-mini', onClick: function () { onCancel(job.id) } }, t('cancel'))
             : h('button', { type: 'button', className: 'yt-mini yt-mini-ghost', onClick: function () { onRemove(job.id) } }, t('remove')),
@@ -725,6 +812,51 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** 历史行：只读已结束记录，打开本地文件/笔记用绝对路径，删除只动历史。 */
+    function HistoryRow(props) {
+      var item = props.item
+      var when = ''
+      try {
+        if (item.createdAt) {
+          var d = new Date(item.createdAt)
+          if (!isNaN(d.getTime())) when = d.toLocaleString()
+        }
+      } catch (error) {
+        when = ''
+      }
+      return h(
+        'div',
+        { className: 'yt-job yt-job-done' },
+        h(Thumb, { src: item.thumbnail, tall: true }),
+        h(
+          'div',
+          { className: 'yt-job-body' },
+          h('div', { className: 'yt-job-title', title: item.title || item.url }, item.title || item.url),
+          h(
+            'div',
+            { className: 'yt-job-line' },
+            h('span', { className: 'yt-job-status' }, t('statusDone')),
+            item.qualityLabel ? h('span', { className: 'yt-job-dim' }, item.qualityLabel) : null,
+            item.sizeText ? h('span', { className: 'yt-job-dim' }, item.sizeText) : null,
+            when !== '' ? h('span', { className: 'yt-job-dim' }, when) : null,
+          ),
+        ),
+        h(
+          'div',
+          { className: 'yt-job-acts' },
+          item.filePath && props.remote !== true
+            ? h('button', { type: 'button', className: 'yt-mini', onClick: function () { props.onOpen(item.filePath, false) }, title: t('openFile') }, t('openFile'))
+            : null,
+          item.filePath && props.remote !== true
+            ? h('button', { type: 'button', className: 'yt-mini', onClick: function () { props.onOpen(item.filePath, true) }, title: t('openFolder') }, h(FolderIcon), t('openFolder'))
+            : null,
+          item.notePath
+            ? h('button', { type: 'button', className: 'yt-mini yt-mini-accent', onClick: function () { props.onNote(item.notePath) }, title: t('openNote') }, t('openNote'))
+            : null,
+          h('button', { type: 'button', className: 'yt-mini yt-mini-ghost', onClick: function () { props.onRemove(item.id) }, title: t('historyRemove') }, t('remove')),
+        ),
+      )
+    }
     // ---- 设置面板 ---------------------------------------------------------
 
     function SettingsPanel(props) {
@@ -925,6 +1057,9 @@ window.__ModuleLoader__.load({
       var jobsFeed = useJobs()
       var jobs = jobsFeed.jobs
       var refreshJobs = jobsFeed.refresh
+      var historyFeed = useHistory()
+      var history = historyFeed.history
+      var refreshHistory = historyFeed.refresh
 
       /** 解析：链接 → 视频信息 + 画质列表。 */
       function doProbe() {
@@ -943,15 +1078,34 @@ window.__ModuleLoader__.load({
             setProbe(data)
             var qualities = Array.isArray(data.qualities) ? data.qualities : []
             var pick = null
-            for (var i = 0; i < qualities.length; i += 1) {
-              if (qualities[i].height === 1080 && qualities[i].codec === 'H.264') pick = qualities[i]
+            // 默认「标准画质」：不高于 720p 的最高一档（同高度优先 H.264），避免默认下载 1080p/2K 大文件
+            var standard = []
+            for (var s = 0; s < qualities.length; s += 1) {
+              var hs = typeof qualities[s].height === 'number' ? qualities[s].height : 0
+              if (hs > 0 && hs <= 720) standard.push(qualities[s])
             }
-            if (pick === null) {
-              for (var j = 0; j < qualities.length; j += 1) {
-                if (qualities[j].height === 1080) pick = qualities[j]
+            if (standard.length > 0) {
+              pick = standard[0]
+              for (var k = 1; k < standard.length; k += 1) {
+                var hk = typeof standard[k].height === 'number' ? standard[k].height : 0
+                var hp = typeof pick.height === 'number' ? pick.height : 0
+                if (hk > hp) pick = standard[k]
+              }
+              for (var k2 = 0; k2 < standard.length; k2 += 1) {
+                var hk2 = typeof standard[k2].height === 'number' ? standard[k2].height : 0
+                var hp2 = typeof pick.height === 'number' ? pick.height : 0
+                if (hk2 === hp2 && standard[k2].codec === 'H.264' && pick.codec !== 'H.264') pick = standard[k2]
               }
             }
-            if (pick === null && qualities.length > 0) pick = qualities[0]
+            // 没有不高于 720p 的档位时取最低的一档，而不是最高
+            if (pick === null && qualities.length > 0) {
+              pick = qualities[0]
+              for (var m = 1; m < qualities.length; m += 1) {
+                var hm = typeof qualities[m].height === 'number' ? qualities[m].height : Infinity
+                var hb = typeof pick.height === 'number' ? pick.height : Infinity
+                if (hm < hb) pick = qualities[m]
+              }
+            }
             setSelected(pick !== null ? pick.id : '')
           })
           .catch(function (err) {
@@ -1016,6 +1170,62 @@ window.__ModuleLoader__.load({
         postJson('/cancel', { id: id }).catch(function () {})
       }
 
+      /**
+       * 失败/取消的任务重新排队。yt-dlp 默认从 .part 接着下（continuedl=True），
+       * 已下载的分片不会重来。旧版插件后端没有 /retry，退回 /download 重发一次，
+       * 同样的输出模板会让 yt-dlp 接着写同一个 .part，效果一样。
+       */
+      function retryJob(id) {
+        setError('')
+        var target = null
+        for (var i = 0; i < jobs.length; i += 1) {
+          if (jobs[i].id === id) target = jobs[i]
+        }
+        postJson('/retry', { id: id })
+          .catch(function (err) {
+            var text = messageOf(err)
+            if (target === null || /还在跑/.test(text)) {
+              setError(text)
+              return null
+            }
+            return postJson('/download', {
+              url: target.url,
+              mode: target.mode,
+              formatId: target.formatId,
+              merge: target.merge === true,
+              qualityLabel: target.qualityLabel,
+              ext: target.ext,
+              title: target.title,
+              thumbnail: target.thumbnail,
+              channel: target.channel,
+              duration: target.duration,
+            })
+          })
+          .catch(function (err) {
+            setError(messageOf(err))
+          })
+          .then(function () {
+            window.setTimeout(refreshJobs, 300)
+          })
+      }
+
+      function noteJob(job, action) {
+        if (job === null || job === undefined) return
+        if (action === 'open' && job.notePath) {
+          postJson('/open', { path: job.notePath, reveal: false }).catch(function (err) {
+            setError(messageOf(err))
+          })
+          return
+        }
+        postJson('/note', { id: job.id })
+          .catch(function (err) {
+            setError(messageOf(err))
+          })
+          .then(function () {
+            window.setTimeout(refreshJobs, 300)
+          })
+      }
+
       function removeJob(id) {
         postJson('/remove', { id: id })
           .catch(function () {})
@@ -1055,6 +1265,36 @@ window.__ModuleLoader__.load({
           postJson('/remove', { id: job.id }).catch(function () {})
         })
         window.setTimeout(refreshJobs, 400)
+      }
+
+      function openHistoryPath(filePath, reveal) {
+        if (typeof filePath !== 'string' || filePath === '') return
+        postJson('/open', { path: filePath, reveal: reveal === true }).catch(function (err) {
+          setError(messageOf(err))
+        })
+      }
+
+      function openHistoryNote(notePath) {
+        if (typeof notePath !== 'string' || notePath === '') return
+        postJson('/open', { path: notePath, reveal: false }).catch(function (err) {
+          setError(messageOf(err))
+        })
+      }
+
+      function removeHistoryItem(id) {
+        postJson('/history/remove', { id: id })
+          .catch(function () {})
+          .then(function () {
+            window.setTimeout(refreshHistory, 200)
+          })
+      }
+
+      function clearHistory() {
+        postJson('/history/clear', {})
+          .catch(function () {})
+          .then(function () {
+            window.setTimeout(refreshHistory, 200)
+          })
       }
 
       try {
@@ -1217,9 +1457,45 @@ window.__ModuleLoader__.load({
                         job: job,
                         remote: remote,
                         onCancel: cancelJob,
+                        onRetry: retryJob,
+                        onNote: noteJob,
                         onRemove: removeJob,
                         onOpen: openJob,
                         onSave: saveToDevice,
+                      })
+                    }),
+                  ),
+            ),
+            h(
+              'section',
+              { className: 'yt-card yt-queue' },
+              h(
+                'div',
+                { className: 'yt-queue-hd' },
+                h('span', { className: 'yt-queue-title' }, t('historyTitle')),
+                h('span', { className: 'yt-queue-count' }, history.length > 0 ? t('historyCount', { n: history.length }) : ''),
+                history.length > 0
+                  ? h('button', { type: 'button', className: 'yt-mini yt-mini-ghost', onClick: clearHistory }, t('clearHistory'))
+                  : null,
+              ),
+              history.length === 0
+                ? h(
+                    'div',
+                    { className: 'yt-queue-empty' },
+                    h('div', { className: 'yt-queue-empty-t' }, t('historyEmpty')),
+                    h('div', { className: 'yt-queue-empty-b' }, t('historyEmptyHint')),
+                  )
+                : h(
+                    'div',
+                    { className: 'yt-jobs' },
+                    history.map(function (item) {
+                      return h(HistoryRow, {
+                        key: item.id,
+                        item: item,
+                        remote: remote,
+                        onOpen: openHistoryPath,
+                        onNote: openHistoryNote,
+                        onRemove: removeHistoryItem,
                       })
                     }),
                   ),
@@ -1235,7 +1511,7 @@ window.__ModuleLoader__.load({
     // ---- 样式 -------------------------------------------------------------
 
     var CSS = [
-      '.yt-page{display:block;min-height:100%;max-height:100%;overflow-y:auto;padding:26px 30px 56px;color:var(--dsw-alias-label-primary);}',
+      '.yt-page{display:block;height:100%;max-height:100%;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:26px 30px 56px;color:var(--dsw-alias-label-primary);}',
       '.yt-page-in{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:16px;}',
 
       // 头部
@@ -1368,6 +1644,8 @@ window.__ModuleLoader__.load({
       '.yt-mini{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:11px;line-height:1;padding:6px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;}',
       '.yt-mini:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2);}',
       '.yt-mini-ghost{border-color:transparent;}',
+      '.yt-mini-accent{color:var(--yt-accent);border-color:color-mix(in srgb,var(--yt-accent) 45%,transparent);background:color-mix(in srgb,var(--yt-accent) 10%,transparent);}',
+      '.yt-mini-accent:hover{color:var(--yt-accent);border-color:var(--yt-accent);} ',
       '.yt-mini-ghost:hover{border-color:var(--dsw-alias-border-l1);}',
 
       // 设置

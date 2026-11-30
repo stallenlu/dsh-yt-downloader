@@ -1,6 +1,8 @@
 # 依赖 / 运行产物
 node_modules/
 vendor/
+vnote-venv/
+.vnote-cache/
 *.log
 
 # 本地环境

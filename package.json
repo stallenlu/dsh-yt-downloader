@@ -1,9 +1,9 @@
 {
   "name": "dsh-yt-downloader",
-  "version": "1.0.0",
-  "private": true,
+  "version": "1.1.0",
+  "private": false,
   "type": "module",
-  "description": "视频下载器 —— 侧边栏常驻面板：粘任意视频链接（YouTube / B站 / X / 直链等），选画质（144p–4K）下载，或只抽音频，进度实时可见。",
+  "description": "视频下载器 —— 侧边栏常驻面板：粘链接下载视频/音频，支持断点续传、持久化下载历史与视频转结构化 Markdown 笔记（本地语音转写＋关键截图）。",
   "keywords": [
     "deepseek",
     "deepseek-harness",
@@ -29,10 +29,13 @@
     "locale/*.json",
     "icon.svg",
     "scripts/",
+    "vnote.py",
+    "vnote-launcher.py",
     "README.md"
   ],
   "scripts": {
-    "setup": "node scripts/setup-ytdlp.mjs"
+    "setup": "node scripts/setup-ytdlp.mjs",
+    "setup-vnote": "node scripts/setup-vnote.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -49,5 +52,14 @@
       "immediately": true
     }
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stallenlu/dsh-yt-downloader.git"
+  },
+  "homepage": "https://github.com/stallenlu/dsh-yt-downloader#readme",
+  "bugs": {
+    "url": "https://github.com/stallenlu/dsh-yt-downloader/issues"
+  },
+  "author": "stallenlu (community fork)",
   "license": "MIT"
 }
