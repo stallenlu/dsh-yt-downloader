@@ -99,6 +99,8 @@ window.__ModuleLoader__.load({
       cookieLabel: '浏览器 Cookie',
       cookieNone: '不用',
       cookieHint: 'YouTube 要求「确认不是机器人」时，选一个登录过 YouTube 的浏览器；选之前先把那个浏览器完全退出。',
+      cookieFileLabel: 'Cookie 文件',
+      cookieFileHint: '浏览器 Cookie 读不了时，可导出 Netscape 格式的 cookies.txt,填文件路径。留空则不用。',
       dirLabel: '保存到',
       dirPlaceholder: '例如 C:\\Users\\me\\Downloads',
       save: '保存',
@@ -179,6 +181,8 @@ window.__ModuleLoader__.load({
       cookieLabel: 'Browser cookies',
       cookieNone: 'None',
       cookieHint: 'When YouTube asks to confirm you are not a bot, pick a browser that is signed in to YouTube — quit it completely first.',
+      cookieFileLabel: 'Cookie file',
+      cookieFileHint: 'When browser cookies cannot be read, export a Netscape-format cookies.txt and paste its path here. Leave empty to disable.',
       dirLabel: 'Save to',
       dirPlaceholder: 'e.g. C:\\Users\\me\\Downloads',
       save: 'Save',
@@ -877,6 +881,9 @@ window.__ModuleLoader__.load({
       var cookieState = useState(state !== null && typeof state.cookiesFrom === 'string' ? state.cookiesFrom : '')
       var cookiesFrom = cookieState[0]
       var setCookiesFrom = cookieState[1]
+      var cookieFileState = useState(state !== null && typeof state.cookiesFile === 'string' ? state.cookiesFile : '')
+      var cookiesFile = cookieFileState[0]
+      var setCookiesFile = cookieFileState[1]
 
       var proxy = state !== null && state !== null ? state.proxy : null
       var proxyDisplay = proxy !== null && proxy !== undefined ? proxy.display || '' : ''
@@ -887,7 +894,7 @@ window.__ModuleLoader__.load({
         if (busy) return
         setBusy(true)
         setSaved('')
-        postJson('/settings', { proxy: proxyManual, downloadDir: dir, cookiesFrom: cookiesFrom })
+        postJson('/settings', { proxy: proxyManual, downloadDir: dir, cookiesFrom: cookiesFrom, cookiesFile: cookiesFile })
           .then(function () {
             setBusy(false)
             setSaved(t('saved'))
@@ -968,6 +975,15 @@ window.__ModuleLoader__.load({
             }),
           ),
           h('div', { className: 'yt-hint' }, t('cookieHint')),
+          h('input', {
+            className: 'yt-input',
+            value: cookiesFile,
+            placeholder: t('cookieFileLabel'),
+            onChange: function (event) {
+              setCookiesFile(event.target.value)
+            },
+          }),
+          h('div', { className: 'yt-hint' }, t('cookieFileHint')),
         ),
 
         h(

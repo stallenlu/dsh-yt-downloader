@@ -7,6 +7,7 @@
 // 可设置 HF_ENDPOINT 走镜像；运行时缓存落在插件的 .vnote-cache/。
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,10 +30,18 @@ function run(command, args, timeoutMs = 900000) {
 }
 
 async function findPython() {
-  const candidates = ['python', 'python3']
-  if (process.env.APPDATA) candidates.unshift(path.join(process.env.APPDATA, 'uv', 'python', '*'))
+  const candidates = []
+  if (process.env.APPDATA) {
+    try {
+      const uvRoot = path.join(process.env.APPDATA, 'uv', 'python')
+      const entries = await readdir(uvRoot, { withFileTypes: true })
+      const exeName = process.platform === 'win32' ? 'python.exe' : 'python'
+      const dirs = entries.filter(e => e.isDirectory()).map(e => e.name).sort().reverse()
+      for (const d of dirs) candidates.push(path.join(uvRoot, d, exeName))
+    } catch { /* 没装 uv python 就跳过 */ }
+  }
+  candidates.push('python', 'python3')
   for (const c of candidates) {
-    if (c.includes('*')) continue
     const r = await run(c, ['-c', 'import sys; print(sys.version_info[0])'], 20000)
     if (r.code === 0 && r.stdout.trim().startsWith('3')) return c
   }

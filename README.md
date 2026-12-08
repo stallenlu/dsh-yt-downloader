@@ -13,15 +13,22 @@
 - **持久化下载历史**：历史写入 `~/.dsh/yt-downloader/history.json`，最多保留 200 条，重启 DSH 不丢。
 - **视频转结构化笔记**（可选）：视频下载完成后本地转写语音、抽取关键截图，生成 `笔记.md` / `transcript.json` / `shots/`。
 - **跟随系统代理**：自动读取 Windows 代理设置，也可在设置里手动填写；面板显示代理是否在线。
-- **Cookie 墙处理**：支持 cookies-from-browser；遇到登录墙可换节点或先退出浏览器再取 cookie（Firefox 通常最稳）。
+- **Cookie 墙处理**：设置里「浏览器 Cookie」可选 chrome/edge/firefox（选前先完全退出该浏览器，Chrome/Edge 若解密失败或进程占用可用下面的文件方式）；三个都读不了时，用 Cookie-Editor 等扩展导出 Netscape 格式的 cookies.txt，在「Cookie 文件」输入框填该文件的路径（走 --cookies）。X 上被标为敏感内容的视频对未登录游客不可见，必须带登录态 cookie 才能解析；cookie 文件含登录凭据，请只放本机、勿分享。
 - 下载目录默认是 `~/Downloads`，可在设置里修改。
+
+## 自包含与重启不丢（v1.2.1）
+
+- **yt-dlp 随包分发**：从 v1.2.0 起，`yt-dlp 2026.11.23` 已 vendored 进 npm 包的 `vendor/` 目录（`package.json` 的 `files` 含 `vendor/**`），安装即自带；不需要额外装到全局 Python，也不污染系统环境。
+- **重启不丢**：DSH 每次重启会按 `package.json` / lockfile 重建 `node_modules`。把依赖钉在 npm 包 `dsh-yt-downloader@1.2.1` 后，增强版代码与 vendored yt-dlp 会随包一起恢复；旧的 git 源 `github:chen-bi/dsh-yt-downloader` 会被重建回退到上游 1.0.0，请勿再用。
+- **可移植**：Python / ffmpeg / 笔记依赖的查找不再写死 Windows 路径，支持 Windows / macOS / Linux，详见下方「视频转笔记的可移植配置」。
+- **自检**：`npm pack --dry-run` 可见 `vendor/yt_dlp` 随包；安装后 `PYTHONPATH=<插件目录>/vendor python -m yt_dlp --version` 应输出 `2026.11.23`。
 
 ## 安装
 
 ### 方式 A：npm（推荐）
 
 ```bash
-npm install dsh-yt-downloader
+npm install dsh-yt-downloader@1.2.1
 cd node_modules/dsh-yt-downloader
 npm run setup        # 把 yt-dlp 装进插件自带 vendor/，不污染全局 Python
 npm run setup-vnote  # 可选：安装语音转笔记依赖（较慢，首次运行会下载模型）
@@ -70,7 +77,7 @@ npm run setup-vnote  # 可选
 
 - Node.js 18+ / DSH 桌面端
 - Python 3.9+（仅 setup / 笔记功能需要）
-- yt-dlp（`npm run setup` 自动安装）
+- yt-dlp（v1.2.0+ 已 vendored 随包自带，无需额外安装；`npm run setup` 仅用于刷新 `vendor/`）
 - ffmpeg（`npm run setup` 配套安装，或系统已有）
 - 笔记功能额外需要 faster-whisper / av / ctranslate2（`npm run setup-vnote`）
 

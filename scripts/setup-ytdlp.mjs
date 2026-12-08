@@ -117,7 +117,7 @@ async function main() {
     if (result.code !== 0) return 1
   }
 
-  const version = await run(python, ['-c', 'import sys; sys.path.insert(0, r"%s"); import yt_dlp; print(yt_dlp.version.__version__)' % VENDOR_DIR], 60000)
+  const version = await run(python, ['-c', 'import sys; sys.path.insert(0, ' + JSON.stringify(VENDOR_DIR) + '); import yt_dlp; print(yt_dlp.version.__version__)'], 60000)
   if (version.code === 0) {
     console.log(`\n完成：yt-dlp ${version.stdout.trim()} 已装进 vendor/`)
     console.log('接下来在 DSH 里 plugin_manager → install_bundle 指向本目录即可。')

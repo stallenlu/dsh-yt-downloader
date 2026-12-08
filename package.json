@@ -1,6 +1,6 @@
 {
   "name": "dsh-yt-downloader",
-  "version": "1.1.0",
+  "version": "1.2.1",
   "private": false,
   "type": "module",
   "description": "视频下载器 —— 侧边栏常驻面板：粘链接下载视频/音频，支持断点续传、持久化下载历史与视频转结构化 Markdown 笔记（本地语音转写＋关键截图）。",
@@ -31,7 +31,8 @@
     "scripts/",
     "vnote.py",
     "vnote-launcher.py",
-    "README.md"
+    "README.md",
+    "vendor/**"
   ],
   "scripts": {
     "setup": "node scripts/setup-ytdlp.mjs",

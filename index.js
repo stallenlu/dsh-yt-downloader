@@ -55,6 +55,8 @@ const DEFAULT_CONFIG = {
   audioFormat: 'mp3',
   /** '' = 不带 cookie；chrome/edge/firefox/brave/opera = --cookies-from-browser。 */
   cookiesFrom: '',
+  /** Netscape 格式 cookies.txt 路径；cookiesFrom 为空且此项非空时传 --cookies。 */
+  cookiesFile: '',
 }
 
 const TOOL_DESCRIPTION = `用任意视频/音频链接下载（和侧边栏「视频下载器」面板同一套后端，支持 yt-dlp 认识的 1000+ 站点和直链）。
@@ -94,8 +96,7 @@ let config = { ...DEFAULT_CONFIG }
 let configLoaded = false
 
 async function loadConfig() {
-  if (configLoaded) return config
-  configLoaded = true
+  // 每次读盘：配置文件很小，外部改盘即时生效（一次性缓存曾导致排查困难）
   try {
     const raw = await readFile(CONFIG_PATH, 'utf8')
     const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''))
@@ -119,6 +120,7 @@ async function saveConfig(patch) {
     if (typeof patch.downloadDir === 'string' && patch.downloadDir.trim() !== '') next.downloadDir = patch.downloadDir.trim()
     if (typeof patch.audioFormat === 'string' && patch.audioFormat !== '') next.audioFormat = patch.audioFormat
     if (typeof patch.cookiesFrom === 'string') next.cookiesFrom = patch.cookiesFrom.trim()
+    if (typeof patch.cookiesFile === 'string') next.cookiesFile = patch.cookiesFile.trim()
   }
   config = next
   configLoaded = true
@@ -240,12 +242,12 @@ async function findPython() {
     try {
       const entries = await readdir(uvRoot, { withFileTypes: true })
       const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse()
-      for (const dir of dirs) candidates.push(path.join(uvRoot, dir, 'python.exe'))
+      for (const dir of dirs) candidates.push(path.join(uvRoot, dir, process.platform === 'win32' ? 'python.exe' : 'python'))
     } catch {
       /* 没装 uv 的 Python 就跳过 */
     }
   }
-  candidates.push(path.join(os.homedir(), '.local', 'bin', 'python.exe'))
+  candidates.push(path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'python.exe' : 'python'))
   candidates.push('python')
   candidates.push('python3')
 
@@ -285,6 +287,12 @@ let proxyCacheAt = 0
 
 /** 读 Windows 系统代理（注册表）。返回 { enabled, server }。 */
 async function readSystemProxy() {
+  // 非 Windows：读标准代理环境变量
+  if (process.platform !== 'win32') {
+    const env = process.env
+    const server = (env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || '').trim()
+    return { enabled: server !== '', server }
+  }
   const result = await run('reg.exe', [
     'query',
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
@@ -383,7 +391,7 @@ async function findFfmpeg() {
 function ytdlpEnv() {
   return {
     ...process.env,
-    PYTHONPATH: VENDOR_DIR,
+    PYTHONPATH: VENDOR_DIR + (process.env.PYTHONPATH ? path.delimiter + process.env.PYTHONPATH : ''),
     PYTHONIOENCODING: 'utf-8',
     PYTHONUTF8: '1',
     PYTHONWARNINGS: 'ignore',
@@ -396,6 +404,7 @@ async function ytdlpBaseArgs() {
   const args = ['-m', 'yt_dlp', '--no-colors', '--no-warnings', '--newline']
   if (proxy.url !== '') args.push('--proxy', proxy.url)
   if (config.cookiesFrom !== '') args.push('--cookies-from-browser', config.cookiesFrom)
+  else if (config.cookiesFile !== '') args.push('--cookies', config.cookiesFile)
   // 代理/网络抖动常表现为 [SSL: UNEXPECTED_EOF_WHILE_READING]，yt-dlp 提取阶段默认只重试 3 次，
   // 一次抖动就直接判失败。这里放宽提取重试并加固定退避，明显更抗抖动。
   args.push('--extractor-retries', '6', '--retry-sleep', '2')
@@ -989,6 +998,7 @@ async function readState() {
     },
     downloadDir: config.downloadDir,
     cookiesFrom: config.cookiesFrom,
+    cookiesFile: config.cookiesFile,
     jobs: list,
   }
 }
@@ -1066,13 +1076,21 @@ async function openPath(target, reveal) {
   const absolute = path.resolve(raw)
   if (!existsSync(absolute)) throw new Error('文件不在了：' + absolute)
 
-  if (reveal) {
-    const folder = path.dirname(absolute)
-    await run('explorer.exe', ['/select,', absolute], 8000)
-    return folder
+  if (process.platform === 'win32') {
+    if (reveal) {
+      const folder = path.dirname(absolute)
+      await run('explorer.exe', ['/select,', absolute], 8000)
+      return folder
+    }
+    await run('cmd.exe', ['/c', 'start', '', absolute], 8000)
+    return absolute
   }
-  await run('cmd.exe', ['/c', 'start', '', absolute], 8000)
-  return absolute
+  if (process.platform === 'darwin') {
+    await run('open', reveal ? ['-R', absolute] : [absolute], 8000)
+  } else {
+    await run('xdg-open', [reveal ? path.dirname(absolute) : absolute], 8000)
+  }
+  return reveal ? path.dirname(absolute) : absolute
 }
 
 // ---- 插件入口 -----------------------------------------------------------

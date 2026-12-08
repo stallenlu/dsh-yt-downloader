@@ -35,7 +35,9 @@ def ts(sec):
 
 def extract_audio(video, wav):
     cmd = [FFMPEG, "-y", "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg 抽音频失败: " + (r.stderr or "").strip()[-300:])
 
 
 def transcribe(wav):
@@ -65,7 +67,7 @@ def pick_keyframes(segs, max_shots=12, min_gap=20):
 
 def grab_frame(video, time_sec, out):
     cmd = [FFMPEG, "-y", "-ss", str(time_sec), "-i", str(video), "-frames:v", "1", "-q:v", "3", str(out)]
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     return out.exists()
 
 
@@ -117,7 +119,11 @@ def main():
     print(f"  转写完成 {len(segs)} 段，语言={info['language']}", flush=True)
     print("STEP 3/4 抽取关键帧…", flush=True)
     shots = pick_keyframes(segs, args.max_shots)
-    shots = [(t, w, txt) for t, w, txt in shots if grab_frame(video, t, outdir / "shots" / f"frame-{shots.index((t,w,txt))+1:02d}-{int(t)}s.jpg")]
+    kept = []
+    for i, (t, w, txt) in enumerate(shots, 1):
+        if grab_frame(video, t, outdir / "shots" / f"frame-{i:02d}-{int(t)}s.jpg"):
+            kept.append((t, w, txt))
+    shots = kept
     print("STEP 4/4 生成 Markdown…", flush=True)
     md = build_md(video, segs, info, shots, outdir)
     wav.unlink(missing_ok=True)
